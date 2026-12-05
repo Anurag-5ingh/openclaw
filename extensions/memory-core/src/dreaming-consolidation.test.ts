@@ -131,6 +131,66 @@ describe("memory consolidation", () => {
     ]);
   });
 
+  it("states that added is invalid when an existing entry states the same fact", async () => {
+    const promoted = candidate("owner");
+    const subagent = {
+      complete: vi.fn(async ({ extraSystemPrompt }: { extraSystemPrompt?: string }) => {
+        expect(extraSystemPrompt ?? "").toContain('action "added" is invalid');
+        expect(extraSystemPrompt ?? "").toContain('use action "merged"');
+        return { text: "{}" };
+      }),
+    };
+    await consolidateMemory({
+      existingMemory: "# Memory\n",
+      candidates: [promoted],
+      ...consolidationDefaults,
+      subagent,
+    });
+  });
+
+  it("merges an existing entry that states the same fact instead of appending it twice", async () => {
+    const promoted = candidate("owner");
+    const existingEntry = "- User prefers green tea.";
+    // A model that reads the instructions reports "merged" for an entry that
+    // already states the same fact, and "added" when the instructions do not
+    // say so.
+    const subagent = {
+      complete: vi.fn(
+        async ({ message, extraSystemPrompt }: { message: string; extraSystemPrompt?: string }) => {
+          const prompt = JSON.parse(message) as {
+            candidates: Array<{ candidateKey?: unknown }>;
+          };
+          const knowsDuplicateRule = (extraSystemPrompt ?? "").includes(
+            'action "added" is invalid',
+          );
+          return {
+            text: JSON.stringify({
+              operations: prompt.candidates.map(({ candidateKey }) => ({
+                candidateKey,
+                action: knowsDuplicateRule ? "merged" : "added",
+                priorEntries: knowsDuplicateRule ? [existingEntry] : [],
+              })),
+            }),
+          };
+        },
+      ),
+    };
+    const plan = await consolidateMemory({
+      // Unrelated entries keep the replacement inside maxPriorEntryLossFraction (0.25).
+      existingMemory: `# Memory\n\n${existingEntry}\n- Two.\n- Three.\n- Four.\n`,
+      candidates: [promoted],
+      ...consolidationDefaults,
+      subagent,
+    });
+    expect(plan?.operations).toEqual([
+      expect.objectContaining({
+        candidateKey: promoted.key,
+        action: "merged",
+        priorEntries: [existingEntry],
+      }),
+    ]);
+  });
+
   it("retains the bounded default when no timeout is supplied", async () => {
     const promoted = candidate("owner");
     const output = decisionOutput(promoted);
